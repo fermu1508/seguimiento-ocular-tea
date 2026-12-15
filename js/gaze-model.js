@@ -57,8 +57,9 @@ export class GazeModel {
   // Desplazamiento de la cabeza respecto a la calibración: traslación en
   // anchos de rostro y cambio relativo de distancia (tamaño del rostro).
   headDeviation(f) {
-    if (!this.ref) return { shift: 0, dist: 0 };
-    return { shift: Math.hypot(f[8] - this.ref.noseX, f[9] - this.ref.noseY) / this.ref.scale, dist: f[10] / this.ref.scale - 1 };
+    if (!this.ref) return { shift: 0, dist: 0, dx: 0, dy: 0 };
+    const dx = (f[8] - this.ref.noseX) / this.ref.scale, dy = (f[9] - this.ref.noseY) / this.ref.scale;
+    return { shift: Math.hypot(dx, dy), dist: f[10] / this.ref.scale - 1, dx, dy };
   }
   toJSON() { return { mu: this.mu, sd: this.sd, wx: this.wx, wy: this.wy, offset: this.offset, ref: this.ref }; }
 }

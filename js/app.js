@@ -167,7 +167,25 @@ function resizeStage() {
 function leaveStage() { stage.hidden = true; msg.hidden = true; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }
 const STAGE_BG = '#10172a';
 function clear() { ctx.fillStyle = STAGE_BG; ctx.fillRect(0, 0, innerWidth, innerHeight); }
-function stageMessage(html) { msg.innerHTML = html; msg.hidden = !html; }
+function stageMessage(html) { if (msg.innerHTML !== html) msg.innerHTML = html; msg.hidden = !html; }
+
+// Guía para regresar a la posición de calibración: el círculo punteado es la
+// posición inicial; el disco es la cabeza ahora (en espejo, como un reflejo).
+// Su tamaño cambia si el niño se acerca o se aleja.
+function drawHeadGuide(h) {
+  const cx = innerWidth / 2, cy = innerHeight * 0.62, R = Math.min(innerWidth, innerHeight) * 0.09;
+  const k = R / HEAD_LIMITS.shift; // un límite de desplazamiento = un radio
+  const px = cx - h.dx * k * 1.0, py = cy + h.dy * k * 1.0;
+  const r = Math.max(R * 0.3, R * 0.6 * (1 + h.dist * 3));
+  const dentro = h.shift <= HEAD_LIMITS.shift && Math.abs(h.dist) <= HEAD_LIMITS.dist;
+  ctx.save();
+  ctx.setLineDash([8, 8]); ctx.lineWidth = 3; ctx.strokeStyle = '#cbd5e1';
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = dentro ? '#34d399' : '#fbbf24';
+  ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
 
 // ---------------- Figuras (estímulos no sociales) ----------------
 // Diana con cruz y punto central (Thaler et al., 2013): disco exterior de
@@ -343,11 +361,12 @@ async function runSession() {
     parametros: P, bloques: [],
   };
   await enterStage();
-  const ctl = { abort: false, skip: false, pause: false };
+  const ctl = { abort: false, skip: false, pause: false, forzar: false };
   const keyHandler = (e) => {
     if (e.code === 'Escape') ctl.abort = true;
     else if (e.code === 'KeyS') ctl.skip = true;
     else if (e.code === 'Space') { ctl.pause = !ctl.pause; e.preventDefault(); }
+    else if (e.code === 'Enter') ctl.forzar = true; // el aplicador reanuda aunque la posición no sea la ideal
     else if (e.code === 'KeyG') state.showGaze = !state.showGaze;
   };
   addEventListener('keydown', keyHandler);
@@ -388,17 +407,22 @@ function runBlock(mod, index, ctl) {
   const samples = []; const fx = new OneEuro(1.2, 0.02), fy = new OneEuro(1.2, 0.02);
   const t0 = performance.now(); let pausedAcc = 0, pauseStart = null, lastOk = performance.now(), lastGood = performance.now();
   let fgx = null, fgy = null, onTime = 0, lastOnT = null, estrellas = 0, pausas = 0;
+  let goodSince = null, head = null, forzado = false; // inicio de la racha actual de muestras válidas; última posición de la cabeza
   const stimTime = (tAbs) => tAbs - t0 - pausedAcc;
   const off = gaze.on((s) => {
-    if (pauseStart !== null) return;
-    const t = stimTime(s.t); if (t < 0 || t > stim.durationMs) return;
-    const tg = stim.at(t);
     // Con cámara web, si la cabeza se alejó de la posición de calibración la
     // estimación deja de ser confiable: la muestra se marca como inválida.
     const fuera = s.ok && s.head && (s.head.shift > HEAD_LIMITS.shift || Math.abs(s.head.dist) > HEAD_LIMITS.dist);
     const ok = s.ok && !fuera;
-    if (s.ok) lastOk = performance.now();
-    if (ok) { lastGood = performance.now(); fgx = fx.filter(s.x, s.t); fgy = fy.filter(s.y, s.t); }
+    // El estado de la mirada se actualiza también durante la pausa; si no, la
+    // pausa automática nunca detecta que el niño ya regresó a su lugar.
+    const now = performance.now();
+    if (s.ok) { lastOk = now; head = s.head || null; }
+    if (ok) { lastGood = now; if (goodSince === null) goodSince = now; } else goodSince = null;
+    if (pauseStart !== null) return;
+    const t = stimTime(s.t); if (t < 0 || t > stim.durationMs) return;
+    const tg = stim.at(t);
+    if (ok) { fgx = fx.filter(s.x, s.t); fgy = fy.filter(s.y, s.t); }
     samples.push({ t: +t.toFixed(1), ok: ok ? 1 : 0, gx: ok ? +s.x.toFixed(1) : null, gy: ok ? +s.y.toFixed(1) : null,
       tx: +tg.x.toFixed(1), ty: +tg.y.toFixed(1), tvis: tg.visible ? 1 : 0, motivo: ok ? '' : (fuera ? 'posicion' : s.reason || '') });
   });
@@ -406,13 +430,24 @@ function runBlock(mod, index, ctl) {
     const frame = () => {
       const now = performance.now();
       // Pausa manual, o automática si se pierden los ojos o la posición > 1.2 s.
-      const lost = gaze.mode !== 'raton' && now - lastGood > 1200;
-      if ((ctl.pause || lost) && pauseStart === null) {
-        pauseStart = now; pausas++;
-        stageMessage(ctl.pause ? 'Pausa<br><small>Espacio para continuar</small>' : now - lastOk > 1200 ? 'Mira de nuevo a la pantalla' : 'Regresa a tu lugar<br><small>como al principio</small>');
+      const lost = gaze.mode !== 'raton' && !forzado && now - lastGood > 1200;
+      // Se reanuda cuando hay 0.5 s seguidos de muestras válidas (evita que
+      // la actividad arranque y se detenga de nuevo en el borde del límite).
+      const back = gaze.mode === 'raton' || (goodSince !== null && now - goodSince >= 500);
+      if (forzado && back) forzado = false; // al recuperar la posición vuelve la pausa automática
+      if ((ctl.pause || lost) && pauseStart === null) { pauseStart = now; pausas++; ctl.forzar = false; }
+      if (pauseStart !== null && !ctl.pause && (back || ctl.forzar)) { if (!back) forzado = true; pausedAcc += now - pauseStart; pauseStart = null; ctl.forzar = false; stageMessage(''); }
+      if (pauseStart !== null) {
+        const porPosicion = !ctl.pause && now - lastOk <= 1200;
+        stageMessage(ctl.pause ? 'Pausa<br><small>Espacio para continuar</small>'
+          : porPosicion ? 'Regresa a tu lugar<br><small>mueve el punto hasta el círculo</small>'
+          : 'Mira de nuevo a la pantalla');
+        clear();
+        if (porPosicion && head) drawHeadGuide(head);
+        requestAnimationFrame(frame);
+        return;
       }
-      if (pauseStart !== null && !ctl.pause && !lost) { pausedAcc += now - pauseStart; pauseStart = null; stageMessage(''); }
-      const t = pauseStart !== null ? pauseStart - t0 - pausedAcc : stimTime(now);
+      const t = stimTime(now);
       if (t >= stim.durationMs || ctl.skip || ctl.abort) {
         off(); ctl.skip = false;
         resolve({ indice: index + 1, modulo: mod, figura: fig.figura === 'diana' ? 'diana' : `${fig.figura}-${state.cfg.color}`, semilla: seed, geom,

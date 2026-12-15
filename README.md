@@ -57,7 +57,7 @@ Una sola tecnología (JavaScript en el navegador) sustituye al motor de videojue
 * **Durante la sesión:**
   * Corrección de deriva antes de cada bloque.
   * Pausa automática si se pierden los ojos («Mira de nuevo a la pantalla»).
-  * Teclas del aplicador: `Espacio` pausa, `G` muestra u oculta la mirada, `S` salta el bloque, `Esc` termina la sesión.
+  * Teclas del aplicador: `Espacio` pausa, `Enter` reanuda una pausa automática aunque la posición no sea la ideal (esas muestras quedan marcadas como inválidas), `G` muestra u oculta la mirada, `S` salta el bloque, `Esc` termina la sesión.
 
 ### Métricas por bloque
 
